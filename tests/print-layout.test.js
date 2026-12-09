@@ -28,10 +28,10 @@ test('multi-page files and a partially filled last sheet keep their source page 
 test('all paper sizes fit rotated and scaled content inside their printable cells', () => {
   for (const paper of Object.keys(papers)) {
     for (const orientation of ['landscape', 'portrait']) {
-      for (const perSheet of [1, 2, 4]) {
+      for (const perSheet of [1, 2, 4, 6]) {
         const options = { ...defaults, paper, orientation, perSheet, gap: 20, margin: 30, scale: 75 };
         const grid = geometry(options);
-        assert.equal(grid.cuts.length, perSheet === 4 ? 2 : perSheet === 2 ? 1 : 0);
+        assert.equal(grid.cuts.length, ({ 1: 0, 2: 1, 4: 2, 6: 3 })[perSheet]);
         assert.deepEqual(geometry({ ...options, cut: false }).cuts, []);
         assert.ok(grid.cellW > 0 && grid.cellH > 0);
         const sizes = orientation === 'portrait' ? papers[paper] : papers[paper].toReversed();
@@ -48,5 +48,28 @@ test('all paper sizes fit rotated and scaled content inside their printable cell
         }
       }
     }
+  }
+});
+
+test('six-up changes columns with orientation and centers every cut in its gutter', () => {
+  for (const orientation of ['portrait', 'landscape']) {
+    const grid = geometry({ ...defaults, orientation, perSheet: 6, margin: 15, gap: 8 });
+    const columns = orientation === 'portrait' ? 2 : 3;
+    const rows = 6 / columns;
+    assert.equal(grid.columns, columns);
+    const horizontal = grid.cuts.filter(([, y, , endY]) => y === endY);
+    const vertical = grid.cuts.filter(([x, , endX]) => x === endX);
+    assert.equal(horizontal.length, rows - 1);
+    assert.equal(vertical.length, columns - 1);
+    horizontal.forEach(([x, y, endX], i) => {
+      assert.equal(x, grid.margin);
+      assert.equal(endX, grid.width - grid.margin);
+      assert.ok(Math.abs(y - (grid.margin + (i + 1) * grid.cellH + (i + .5) * grid.gap)) < 1e-8);
+    });
+    vertical.forEach(([x, y, , endY], i) => {
+      assert.equal(y, grid.margin);
+      assert.equal(endY, grid.height - grid.margin);
+      assert.ok(Math.abs(x - (grid.margin + (i + 1) * grid.cellW + (i + .5) * grid.gap)) < 1e-8);
+    });
   }
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import { Bookmark, Check, ChevronDown, Download, Printer, RotateCcw, Scissors, SlidersHorizontal } from 'lucide-react';
-import { defaults, geometry, papers, savePreferences } from './print-layout';
+import { defaults, geometry, layouts, papers, savePreferences } from './print-layout';
 
 function Millimetres({ label, value, max, change, disabled }) {
   const [draft, setDraft] = useState(String(value));
@@ -42,11 +42,18 @@ export function PrintSettings({ options, setOptions, total, current, range, setR
       <button className="subtle reset" onClick={reset} disabled={busy} title="恢复默认排版设置" aria-label="恢复默认排版设置"><RotateCcw size={15}/></button>
     </div>
     <fieldset disabled={busy}><legend>每页发票数</legend><div className="layouts">
-      {[1, 2, 4].map(n => <button key={n} aria-pressed={options.perSheet === n} className={options.perSheet === n ? 'selected' : ''}
-        onClick={() => change('perSheet', n)}>
-        <span className={'layout-icon n' + n + ' ' + options.orientation}>{Array.from({ length: n }, (_, i) => <i key={i}/>)}</span>
-        <span>{n} 张</span>{options.perSheet === n && <Check className="layout-check" size={12}/>}
-      </button>)}
+      {layouts.map(layout => {
+        const { count } = layout;
+        const columns = layout[options.orientation];
+        const selected = options.perSheet === count;
+        return <button key={count} aria-pressed={selected} className={selected ? 'selected' : ''}
+          title={count / columns + ' 行 × ' + columns + ' 列'} onClick={() => change('perSheet', count)}>
+          <span aria-hidden="true" className={'layout-icon ' + options.orientation} style={{ gridTemplateColumns: 'repeat(' + columns + ', 1fr)' }}>
+            {Array.from({ length: count }, (_, i) => <i key={i}/>)}
+          </span>
+          <span>{count} 张</span>{selected && <Check className="layout-check" size={12}/>}
+        </button>;
+      })}
     </div></fieldset>
     <div className="setting-selects">
       <label className="field">纸张大小<select disabled={busy} value={options.paper} onChange={e => change('paper', e.target.value)}>

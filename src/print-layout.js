@@ -5,6 +5,13 @@ export const papers = {
   A3: [297, 420],
   Letter: [215.9, 279.4],
 };
+// Column counts for each sheet orientation; row count follows from the number of slots.
+export const layouts = [
+  { count: 1, portrait: 1, landscape: 1 },
+  { count: 2, portrait: 1, landscape: 2 },
+  { count: 4, portrait: 2, landscape: 2 },
+  { count: 6, portrait: 2, landscape: 3 },
+];
 export const defaults = Object.freeze({
   paper: 'A4', orientation: 'portrait', perSheet: 2,
   margin: 8, gap: 4, scale: 100, cut: true,
@@ -17,7 +24,7 @@ export function loadPreferences() {
     const saved = JSON.parse(localStorage.getItem(preferenceKey));
     if (!saved || !Object.hasOwn(papers, saved.paper) ||
         !['portrait', 'landscape'].includes(saved.orientation) ||
-        ![1, 2, 4].includes(saved.perSheet) || typeof saved.cut !== 'boolean') return defaults;
+        !layouts.some(layout => layout.count === saved.perSheet) || typeof saved.cut !== 'boolean') return defaults;
     for (const [key, min, max] of [['margin', 0, 30], ['gap', 0, 20], ['scale', 50, 100]]) {
       if (!Number.isInteger(saved[key]) || saved[key] < min || saved[key] > max) return defaults;
     }
@@ -34,14 +41,23 @@ export function geometry(options) {
   const [short, long] = papers[options.paper];
   const widthMM = landscape ? long : short, heightMM = landscape ? short : long;
   const width = widthMM * pointsPerMillimetre, height = heightMM * pointsPerMillimetre;
-  const columns = options.perSheet === 4 || (landscape && options.perSheet === 2) ? 2 : 1;
+  const layout = layouts.find(item => item.count === options.perSheet);
+  const columns = layout[options.orientation];
   const rows = options.perSheet / columns;
   const margin = options.margin * pointsPerMillimetre, gap = options.gap * pointsPerMillimetre;
   const cellW = (width - 2 * margin - (columns - 1) * gap) / columns;
   const cellH = (height - 2 * margin - (rows - 1) * gap) / rows;
   const cuts = [];
-  if (options.cut && rows === 2) cuts.push([margin, height / 2, width - margin, height / 2]);
-  if (options.cut && columns === 2) cuts.push([width / 2, margin, width / 2, height - margin]);
+  if (options.cut) {
+    for (let row = 1; row < rows; row++) {
+      const y = margin + row * (cellH + gap) - gap / 2;
+      cuts.push([margin, y, width - margin, y]);
+    }
+    for (let column = 1; column < columns; column++) {
+      const x = margin + column * (cellW + gap) - gap / 2;
+      cuts.push([x, margin, x, height - margin]);
+    }
+  }
   return { width, height, widthMM, heightMM, columns, margin, gap, cellW, cellH, scale: options.scale / 100, cuts };
 }
 
