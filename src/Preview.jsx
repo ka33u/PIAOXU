@@ -1,9 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Expand, Maximize2, Minus, Plus, Printer, ScanLine } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Expand, Maximize2, Move, Minus, Plus, Printer, ScanLine } from 'lucide-react';
 import { geometry, position } from './print-layout';
 import { renderProof } from './documents';
 
-export function useSheetProof(sheet, options) {
+export function useSheetProof(sheet) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     if (!sheet) return;
@@ -11,12 +11,12 @@ export function useSheetProof(sheet, options) {
     let url;
     const timer = setTimeout(async () => {
       try {
-        const image = await renderProof(sheet, options, controller.signal);
+        const image = await renderProof(sheet, controller.signal);
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(image);
-        setResult({ sheet, options, url });
+        setResult({ sheet, url });
       } catch (error) {
-        if (!controller.signal.aborted) setResult({ sheet, options, error: true });
+        if (!controller.signal.aborted) setResult({ sheet, error: true });
       }
     }, 140);
     return () => {
@@ -24,15 +24,15 @@ export function useSheetProof(sheet, options) {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [sheet, options]);
-  return result && result.sheet === sheet && result.options === options ? result : null;
+  }, [sheet]);
+  return result && result.sheet === sheet ? result : null;
 }
 
 function TemplateTicket() {
   return <div className="template-ticket"><div className="ticket-head"><i/><b>电子发票</b><span/></div><div className="ticket-grid"/><div className="ticket-line"/><span className="ticket-stamp">示例</span></div>;
 }
 
-function Sheet({ items, options, proof, width }) {
+export function Sheet({ items, options, proof, width }) {
   const grid = geometry(options);
   const entries = items || Array.from({ length: options.perSheet }, () => ({ width: 610, height: 318, turn: 0 }));
   return <div className="sheet" style={{ width, aspectRatio: grid.width + '/' + grid.height }}
@@ -43,6 +43,7 @@ function Sheet({ items, options, proof, width }) {
           {grid.cuts.map(([x1, y1, x2, y2], i) => <line key={i} {...{ x1, y1, x2, y2 }} stroke="#aaaab3" strokeWidth=".45" strokeDasharray="3 3"/>)}
         </svg>
         {entries.map((item, i) => {
+          if (!item) return null;
           const pos = position(item, i, grid);
           const style = { left: pos.x / grid.width * 100 + '%', top: pos.top / grid.height * 100 + '%',
             width: pos.width / grid.width * 100 + '%', height: pos.height / grid.height * 100 + '%' };
@@ -105,9 +106,9 @@ function PageNumber({ page, count, setPage }) {
 }
 
 const zoomSteps = [0.75, 1, 1.25, 1.5, 2, 3];
-export function Preview({ sheets, options, proof, page, setPage, onExpand, outputCurrent, busy, large = false }) {
+export function Preview({ sheets, options, proof, page, setPage, onExpand, onEdit, outputCurrent, busy, large = false }) {
   const [zoomIndex, setZoomIndex] = useState(1);
-  const items = sheets[page], count = sheets.length;
+  const items = sheets[page]?.items, count = sheets.length;
   const firstThumb = Math.max(0, Math.min(page - 2, count - 5));
   const thumbs = sheets.slice(firstThumb, firstThumb + 5);
   useEffect(() => {
@@ -121,9 +122,10 @@ export function Preview({ sheets, options, proof, page, setPage, onExpand, outpu
     return () => document.removeEventListener('keydown', handleKey);
   }, [large, page, count, setPage]);
   return <section className={'card preview print-review' + (large ? ' expanded' : '')}>
-    {!large && <div className="card-head"><h2><ScanLine/>打印预览</h2><button className="subtle" onClick={onExpand}><Maximize2 size={15}/>放大</button></div>}
+    {!large && <div className="card-head"><h2><ScanLine/>打印预览</h2><div className="head-tools"><button className="text-btn" disabled={!count || !!busy} onClick={onEdit}><Move size={15}/>编辑排版</button><button className="subtle" onClick={onExpand}><Maximize2 size={15}/>放大</button></div></div>}
     {large && <div className="proof-toolbar"><span>{options.paper} · {options.orientation === 'portrait' ? '纵向' : '横向'}</span>
       <div className="zoom-tools">
+        <button disabled={!count || !!busy} onClick={onEdit}><Move size={14}/>编辑排版</button>
         <button aria-label="缩小预览" disabled={!zoomIndex} onClick={() => setZoomIndex(zoomIndex - 1)}><Minus size={16}/></button>
         <output aria-label="预览缩放">{Math.round(zoomSteps[zoomIndex] * 100)}%</output>
         <button aria-label="放大预览" disabled={zoomIndex === zoomSteps.length - 1} onClick={() => setZoomIndex(zoomIndex + 1)}><Plus size={16}/></button>
@@ -137,13 +139,13 @@ export function Preview({ sheets, options, proof, page, setPage, onExpand, outpu
       {thumbs.map((sheet, i) => {
         const index = firstThumb + i;
         return <button key={index} onClick={() => setPage(index)} aria-label={'查看第 ' + (index + 1) + ' 页'} aria-current={page === index ? 'page' : undefined}>
-          <span aria-hidden="true" className="mini-bed"><Sheet items={sheet} options={options} width={options.orientation === 'portrait' ? 21 : 34}/></span>
+          <span aria-hidden="true" className="mini-bed"><Sheet items={sheet.items} options={sheet.options} width={sheet.options.orientation === 'portrait' ? 21 : 34}/></span>
           第 {index + 1} 页
         </button>;
       })}
     </div>}
     {large && items && <footer className="proof-actions"><div className="proof-manifest">
-      <b>本页原稿</b><ul>{items.map(slot => <li key={slot.doc.id + '-' + slot.index}>{slot.doc.name} · 第 {slot.index + 1} 页</li>)}</ul>
+      <b>本页原稿</b><ul>{items.filter(Boolean).map(slot => <li key={slot.doc.id + '-' + slot.index}>{slot.doc.name} · 第 {slot.index + 1} 页</li>)}</ul>
     </div><div><button className="secondary" disabled={!!busy} onClick={() => outputCurrent('download')}><Download size={15}/>导出本页</button>
       <button className="primary" disabled={!!busy} onClick={() => outputCurrent('print')}><Printer size={15}/>打印本页</button></div></footer>}
     {large && busy && <p className="proof-status" role="status">{busy}</p>}

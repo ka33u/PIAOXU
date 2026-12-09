@@ -21,18 +21,19 @@ function Millimetres({ label, value, max, change, disabled }) {
   </label>;
 }
 
-export function PrintSettings({ options, setOptions, total, current, range, setRange, selected, busy, output, notify }) {
+export function PrintSettings({ options, apply, scope, setScope, mixedSize, outputOptions, total, current, range, setRange, selected, busy, output, notify }) {
   const rangeHint = useId();
-  const grid = geometry(options);
+  const grid = geometry(outputOptions);
   function change(key, value) {
-    setOptions(previous => previous[key] === value ? previous : { ...previous, [key]: value });
+    apply({ [key]: value });
   }
   function remember() {
     try { savePreferences(options); notify('已保存为本机的常用排版'); }
     catch { notify('浏览器未允许保存设置'); }
   }
   function reset() {
-    setOptions(defaults);
+    apply(defaults);
+    if (scope === 'page' && total) { notify('本页已恢复默认排版'); return; }
     setRange({ mode: 'all', text: '' });
     try { savePreferences(defaults); } catch { /* Current settings still reset. */ }
     notify('已恢复默认排版');
@@ -41,20 +42,25 @@ export function PrintSettings({ options, setOptions, total, current, range, setR
     <div className="card-head"><h2><SlidersHorizontal/>排版设置</h2>
       <button className="subtle reset" onClick={reset} disabled={busy} title="恢复默认排版设置" aria-label="恢复默认排版设置"><RotateCcw size={15}/></button>
     </div>
+    <div className="scope-row"><span>设置应用到</span><div role="group" aria-label="设置应用范围">
+      <button disabled={busy} aria-pressed={!total || scope === 'all'} onClick={() => setScope('all')}>全部页</button>
+      <button disabled={busy || !total} aria-pressed={!!total && scope === 'page'} onClick={() => setScope('page')}>仅本页{total ? ' · ' + (current + 1) : ''}</button>
+    </div></div>
     <fieldset disabled={busy}><legend>每页发票数</legend><div className="layouts">
       {layouts.map(layout => {
         const { count } = layout;
-        const columns = layout[options.orientation];
+        const orientation = layout[options.orientation] ? options.orientation : (count === 8 ? 'portrait' : 'landscape');
+        const columns = layout[orientation];
         const selected = options.perSheet === count;
         return <button key={count} aria-pressed={selected} className={selected ? 'selected' : ''}
           title={count / columns + ' 行 × ' + columns + ' 列'} onClick={() => change('perSheet', count)}>
-          <span aria-hidden="true" className={'layout-icon ' + options.orientation} style={{ gridTemplateColumns: 'repeat(' + columns + ', 1fr)' }}>
+          <span aria-hidden="true" className={'layout-icon ' + orientation} style={{ gridTemplateColumns: 'repeat(' + columns + ', 1fr)' }}>
             {Array.from({ length: count }, (_, i) => <i key={i}/>)}
           </span>
-          <span>{count} 张</span>{selected && <Check className="layout-check" size={12}/>}
+          <span>{count === 8 ? '纵向 ' : count === 9 ? '横向 ' : ''}{count} 张</span>{selected && <Check className="layout-check" size={12}/>}
         </button>;
       })}
-    </div></fieldset>
+    </div>{scope === 'page' && total > 0 && <p className="editor-hint">增加票位会留出空位。减少票位时，多出的发票会排到后续新页。</p>}</fieldset>
     <div className="setting-selects">
       <label className="field">纸张大小<select disabled={busy} value={options.paper} onChange={e => change('paper', e.target.value)}>
         {Object.keys(papers).map(key => <option key={key}>{key}</option>)}
@@ -85,7 +91,7 @@ export function PrintSettings({ options, setOptions, total, current, range, setR
           value={range.text} disabled={busy} placeholder="例如 1, 3–5" onChange={e => setRange({ ...range, text: e.target.value })}/>
         <p id={rangeHint} className={selected.error ? 'range-error' : ''}>{selected.error || '按排版页码选取，重复页只输出一次。'}</p>
       </div>}
-      <div className="output-estimate"><span>输出 <b>{selected.indexes.length}</b> / {total} 页</span><span>{grid.widthMM} × {grid.heightMM} mm</span></div>
+      <div className="output-estimate"><span>输出 <b>{selected.indexes.length}</b> / {total} 页</span><span>{mixedSize ? '按各页纸张尺寸输出' : grid.widthMM + ' × ' + grid.heightMM + ' mm'}</span></div>
       <div className="output-buttons"><button className="primary" disabled={!selected.indexes.length || busy} onClick={() => output('download')}><Download size={16}/>导出 PDF</button>
         <button className="secondary" disabled={!selected.indexes.length || busy} onClick={() => output('print')}><Printer size={16}/>打印</button></div>
     </div>

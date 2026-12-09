@@ -82,22 +82,31 @@ export function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export async function preparePrint(blob, options) {
+export async function preparePrint(blob) {
   const frame = document.createElement('iframe');
   frame.title = '发票打印稿'; frame.className = 'print-frame'; document.body.append(frame);
   let pdf;
   try {
     pdf = await openPDF(new Uint8Array(await blob.arrayBuffer()));
     const doc = frame.contentDocument;
-    const { widthMM, heightMM } = geometry(options);
     const style = doc.createElement('style');
-    style.textContent = '@page{size:' + widthMM + 'mm ' + heightMM + 'mm;margin:0}*{margin:0;padding:0}section{width:100vw;height:100vh;overflow:hidden;break-after:page}section:last-child{break-after:auto}img{display:block;width:100%;height:100%}';
+    const rules = [];
+    style.textContent = '@page{margin:0}*{margin:0;padding:0}section{break-after:page;overflow:hidden}section:last-child{break-after:auto}img{display:block;width:100%;height:100%}';
     doc.head.append(style); doc.title = '票序 · 发票合并打印';
     for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i), canvas = await paint(page, 3250, 3250);
-      const img = doc.createElement('img'); img.src = canvas.toDataURL('image/png'); const section = doc.createElement('section'); section.append(img); doc.body.append(section);
+      const page = await pdf.getPage(i);
+      const { width, height } = page.getViewport({ scale: 1 });
+      const name = 'sheet' + i;
+      rules.push('@page ' + name + '{size:' + width + 'pt ' + height + 'pt;margin:0}');
+      const section = doc.createElement('section');
+      section.style.cssText = 'page:' + name + ';width:' + width + 'pt;height:' + height + 'pt';
+      const canvas = await paint(page, 3250, 3250);
+      const img = doc.createElement('img');
+      img.src = canvas.toDataURL('image/png');
+      section.append(img); doc.body.append(section);
       await img.decode(); canvas.width = 0; page.cleanup();
     }
+    style.append(rules.join('\n'));
     frame.contentWindow.addEventListener('afterprint', () => setTimeout(() => frame.remove(), 1000), { once: true });
     frame.contentWindow.focus(); frame.contentWindow.print();
   } catch (err) { frame.remove(); throw err; }
@@ -165,16 +174,16 @@ async function drawSlot(out, sheet, source, slot, pos, degrees) {
   } finally { page?.cleanup(); }
 }
 
-export async function mergePDF(sheets, options, { onProgress, signal } = {}) {
+export async function mergePDF(sheets, { onProgress, signal } = {}) {
   const { PDFDocument, rgb, degrees } = await import('pdf-lib');
   const out = await PDFDocument.create();
   out.setTitle('票序 · 发票合并打印');
   out.setCreator('票序 Paperdesk');
-  const grid = geometry(options);
-  const total = sheets.reduce((sum, items) => sum + items.length, 0);
+  const total = sheets.reduce((sum, sheet) => sum + sheet.items.filter(Boolean).length, 0);
   let count = 0, source;
   try {
-    for (const items of sheets) {
+    for (const { items, options } of sheets) {
+      const grid = geometry(options);
       signal?.throwIfAborted();
       const sheet = out.addPage([grid.width, grid.height]);
       for (const [x1, y1, x2, y2] of grid.cuts) {
@@ -182,6 +191,7 @@ export async function mergePDF(sheets, options, { onProgress, signal } = {}) {
           thickness: .45, color: rgb(.68, .68, .7), dashArray: [3, 3] });
       }
       for (const [index, slot] of items.entries()) {
+        if (!slot) continue;
         signal?.throwIfAborted();
         if (source?.doc !== slot.doc) {
           await source?.close();
@@ -197,8 +207,8 @@ export async function mergePDF(sheets, options, { onProgress, signal } = {}) {
   } finally { await source?.close(); }
 }
 
-export async function renderProof(sheet, options, signal) {
-  const blob = await mergePDF([sheet], options, { signal });
+export async function renderProof(sheet, signal) {
+  const blob = await mergePDF([sheet], { signal });
   signal.throwIfAborted();
   const doc = await openPDF(new Uint8Array(await blob.arrayBuffer()));
   try {

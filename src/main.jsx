@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Printer, CopyCheck, FilePenLine, Sheet, HelpCircle, ShieldCheck, ChevronRight,
@@ -7,7 +7,9 @@ import {
   LoaderCircle, Plus, CircleCheck, LayoutGrid, Menu, FileImage, RotateCw, ArrowDownWideNarrow,
 } from 'lucide-react';
 import { download, importDocument, mergePDF, preparePrint } from './documents';
-import { loadPreferences, outputPages, planSheets } from './print-layout';
+import { loadPreferences, outputPages } from './print-layout';
+import { arrange, initialArrangement, materialize } from './arrangement';
+import { LayoutEditor } from './LayoutEditor';
 import { PrintSettings } from './PrintSettings';
 import { Preview, useSheetProof } from './Preview';
 import { Duplicates, Rename, Ledger, EditForm } from './Tools';
@@ -57,15 +59,26 @@ function Queue({ files, pages, move, remove, clear, sort, busy, rotate }) {
 }
 
 function App(){
-  const [tool,setTool]=useState(initialTool), [files,setFiles]=useState([]), [options,setOptions]=useState(loadPreferences), [page,setPage]=useState(0);
+  const [tool,setTool]=useState(initialTool), [page,setPage]=useState(0);
+  const [state, dispatch] = useReducer(arrange, undefined, () => initialArrangement(loadPreferences()));
+  const { files, options, plan } = state;
+  const [scope, setScope] = useState('all');
+  const setFiles = (update, reorder = false) => dispatch({ type: 'files', update, reorder });
   const [modal,setModal]=useState(''),[editId,setEditId]=useState(null),[mobile,setMobile]=useState(false),[busy,setBusy]=useState(''),[toast,setToast]=useState(''),[errors,setErrors]=useState([]);
   const lock=useRef(false),timer=useRef(),input=useRef();
   const current = tools[tool];
   const [range, setRange] = useState({ mode: 'all', text: '' });
-  const sheets = useMemo(() => planSheets(files, options.perSheet), [files, options.perSheet]);
+  const sheets = useMemo(() => materialize(plan, files), [plan, files]);
   const shownPage = Math.min(page, Math.max(0, sheets.length - 1));
   const selected = useMemo(() => outputPages(range.mode, range.text, shownPage, sheets.length), [range, shownPage, sheets.length]);
-  const proof = useSheetProof(tool === 'print' ? sheets[shownPage] : null, options);
+  const mixedSize = new Set(selected.indexes.map(i => sheets[i].options.paper + sheets[i].options.orientation)).size > 1;
+  const outputOptions = selected.indexes.length ? sheets[selected.indexes[0]].options : options;
+  const currentSheet = sheets[shownPage];
+  const proof = useSheetProof(tool === 'print' ? currentSheet : null);
+  const editingPage = scope === 'page' && !!currentSheet;
+  function apply(patch) {
+    dispatch({ type: 'settings', patch, sheetId: editingPage ? currentSheet.id : null });
+  }
   // Clamp the cursor permanently after removing pages, including when new files are added later.
   useEffect(() => { if (page !== shownPage) setPage(shownPage); }, [page, shownPage]);
   function go(t){location.hash=t;setTool(t);setMobile(false);window.scrollTo({top:0});}
@@ -92,7 +105,7 @@ function App(){
       return new File([await r.blob()],name+'（示例）.pdf',{type:'application/pdf'});
     })); await importAll(list);
   });}
-  function move(id,to){setFiles(prev=>{const arr=[...prev],from=arr.findIndex(x=>x.id===id);if(from<0||to<0||to>=arr.length)return prev;arr.splice(to,0,arr.splice(from,1)[0]);return arr;});}
+  function move(id,to){setFiles(prev=>{const arr=[...prev],from=arr.findIndex(x=>x.id===id);if(from<0||to<0||to>=arr.length)return prev;arr.splice(to,0,arr.splice(from,1)[0]);return arr;}, true);}
   function remove(ids){setFiles(prev=>prev.filter(d=>!ids.includes(d.id)));}
   function edit(id){setEditId(id);setModal('edit');}
   const fileToEdit=files.find(d=>d.id===editId);
@@ -100,12 +113,12 @@ function App(){
     if (!indexes.length) return;
     run(async () => {
       const chosen = indexes.map(index => sheets[index]);
-      const pdf = await mergePDF(chosen, options, {
+      const pdf = await mergePDF(chosen, {
         onProgress: (i, n) => setBusy('正在合并 ' + i + ' / ' + n + ' 页原稿'),
       });
       if (kind === 'print') {
         setBusy('正在准备打印稿…');
-        await preparePrint(pdf, options);
+        await preparePrint(pdf);
       } else {
         const suffix = indexes.length === 1 ? '-第' + (indexes[0] + 1) + '页' : '';
         download(pdf, '票序-合并打印' + suffix + '.pdf');
@@ -114,13 +127,13 @@ function App(){
   }
   function rotate(id) {
     setFiles(prev => prev.map(file => file.id === id ? { ...file, turn: ((file.turn || 0) + 90) % 360 } : file));
-    const first = sheets.findIndex(sheet => sheet.some(slot => slot.doc.id === id));
-    if (first >= 0 && !sheets[shownPage]?.some(slot => slot.doc.id === id)) setPage(first);
+    const first = sheets.findIndex(sheet => sheet.items.some(slot => slot?.doc.id === id));
+    if (first >= 0 && !currentSheet?.items.some(slot => slot?.doc.id === id)) setPage(first);
   }
   const importBox=<ImportBox compact={tool==='print' && files.length>0} busy={!!busy} choose={()=>input.current?.click()} sample={loadSample} add={list=>run(()=>importAll(list))}/>;
   const originalPages = files.reduce((n, file) => n + file.pages.length, 0);
-  const queue=<Queue files={files} pages={originalPages} rotate={tool==='print' ? rotate : undefined} move={move} remove={remove} clear={()=>setModal('clear')} busy={!!busy} sort={()=>setFiles(prev=>[...prev].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})))}/>;
-  const previewProps = { sheets, options, proof, page: shownPage, setPage, onExpand: () => setModal('preview'), outputCurrent: kind => output(kind, [shownPage]), busy };
+  const queue=<Queue files={files} pages={originalPages} rotate={tool==='print' ? rotate : undefined} move={move} remove={remove} clear={()=>setModal('clear')} busy={!!busy} sort={()=>setFiles(prev=>[...prev].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})), true)}/>;
+  const previewProps = { sheets, options: currentSheet?.options || options, proof, onEdit: () => setModal('layout'), page: shownPage, setPage, onExpand: () => setModal('preview'), outputCurrent: kind => output(kind, [shownPage]), busy };
   return <div className="app-shell">
     {mobile && <button className="scrim" aria-label="关闭导航" onClick={()=>setMobile(false)}/>}
     <aside className={'sidebar'+(mobile?' open':'')}><div className="brand"><img src="/favicon.svg" alt=""/><div><strong>票序</strong><small>Paperdesk</small></div></div>
@@ -134,7 +147,7 @@ function App(){
     {!!errors.length && <div className="errors" role="alert"><div><b>部分操作未完成</b>{errors.map((m,i)=><p key={i}>{m}</p>)}</div><button className="icon-btn" onClick={()=>setErrors([])} aria-label="关闭提示"><X size={16}/></button></div>}
     {tool==='print' ? <div className="workspace print-workspace">
       <div className="left-stack">{importBox}<Preview {...previewProps}/></div>
-      <div className="right-stack"><PrintSettings options={options} setOptions={setOptions} current={shownPage} total={sheets.length} range={range} setRange={setRange} selected={selected} busy={!!busy} output={output} notify={notify}/>{queue}</div>
+      <div className="right-stack"><PrintSettings options={editingPage ? currentSheet.options : options} {...{apply, scope, setScope, mixedSize, outputOptions}} current={shownPage} total={sheets.length} range={range} setRange={setRange} selected={selected} busy={!!busy} output={output} notify={notify}/>{queue}</div>
     </div> :
     <div className="aux-stack">{importBox}{tool==='dedupe'&&<Duplicates files={files} remove={remove} notify={notify}/>}
     {tool==='rename'&&<Rename files={files} busy={busy} run={run} onEdit={edit}/>}
@@ -142,9 +155,12 @@ function App(){
     {queue}</div>}
     </main></div>
     {modal==='preview'&&<Modal title="排版预览" close={()=>setModal('')} wide><Preview {...previewProps} large/></Modal>}
-    {modal==='clear'&&<Modal title="清空文件队列？" close={()=>setModal('')}><p>将从本次工作区移除全部 {files.length} 个文件和补录的信息。</p><div className="modal-actions"><button className="secondary" onClick={()=>setModal('')}>取消</button><button className="primary" onClick={()=>{setFiles([]);setPage(0);setModal('');notify('队列已清空');}}>清空队列</button></div></Modal>}
+    {modal==='layout'&&currentSheet&&<Modal title="编辑排版" close={()=>setModal('')} wide>
+      <LayoutEditor sheets={sheets} options={options} page={shownPage} dispatch={dispatch} canUndo={!!state.undo}/>
+    </Modal>}
+    {modal==='clear'&&<Modal title="清空文件队列？" close={()=>setModal('')}><p>将从本次工作区移除全部 {files.length} 个文件和补录的信息。</p><div className="modal-actions"><button className="secondary" onClick={()=>setModal('')}>取消</button><button className="primary" onClick={()=>{setFiles(()=>[]);setPage(0);setScope('all');setModal('');notify('队列已清空');}}>清空队列</button></div></Modal>}
     {modal==='edit'&&fileToEdit&&<Modal title="编辑发票信息" close={()=>setModal('')}><EditForm file={fileToEdit} save={meta=>{setFiles(prev=>prev.map(f=>f.id===editId?{...f,meta}:f));setModal('');notify('已更新发票信息');}}/></Modal>}
-    {modal==='help'&&<Modal title="使用指南" close={()=>setModal('')}><div className="help-content"><h3><Upload/>导入和排序</h3><p>选择或拖入 PDF、JPG、PNG、WebP 文件。多页 PDF 会逐页排版，文件可以拖动，也可用上下按钮排序。</p><h3><Printer/>合并打印</h3><p>选择纸型、方向、每页张数与边距，可在文件队列中旋转票面。放大预览可查看票号和金额。输出范围按排版后的页码计算，打印时请选择相同纸型和实际大小。</p><h3><ShieldCheck/>文件与台账</h3><p>四个工具共享本次导入的文件。文件和补录信息保留在当前标签页，刷新或关闭前请下载所需结果。</p></div></Modal>}
+    {modal==='help'&&<Modal title="使用指南" close={()=>setModal('')}><div className="help-content"><h3><Upload/>导入和排序</h3><p>选择或拖入 PDF、JPG、PNG、WebP 文件。多页 PDF 会逐页排版，文件可以拖动，也可用上下按钮排序。</p><h3><Printer/>合并打印</h3><p>选择纸型、方向、每页张数与边距，可在文件队列中旋转票面。选择“仅本页”可单独修改当前页。打开“编辑排版”可在同页或跨页交换票位、移动到空位，或自由拖动票面。输出范围按排版后的页码计算，打印时请选择相同纸型和实际大小。</p><h3><ShieldCheck/>文件与台账</h3><p>四个工具共享本次导入的文件。文件和补录信息保留在当前标签页，刷新或关闭前请下载所需结果。</p></div></Modal>}
     {toast&&<div className="toast" role="status"><CircleCheck size={17}/>{toast}</div>}
   </div>;
 }

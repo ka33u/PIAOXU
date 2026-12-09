@@ -11,6 +11,8 @@ export const layouts = [
   { count: 2, portrait: 1, landscape: 2 },
   { count: 4, portrait: 2, landscape: 2 },
   { count: 6, portrait: 2, landscape: 3 },
+  { count: 8, portrait: 2 },
+  { count: 9, landscape: 3 },
 ];
 export const defaults = Object.freeze({
   paper: 'A4', orientation: 'portrait', perSheet: 2,
@@ -24,7 +26,7 @@ export function loadPreferences() {
     const saved = JSON.parse(localStorage.getItem(preferenceKey));
     if (!saved || !Object.hasOwn(papers, saved.paper) ||
         !['portrait', 'landscape'].includes(saved.orientation) ||
-        !layouts.some(layout => layout.count === saved.perSheet) || typeof saved.cut !== 'boolean') return defaults;
+        !layouts.some(layout => layout.count === saved.perSheet && layout[saved.orientation]) || typeof saved.cut !== 'boolean') return defaults;
     for (const [key, min, max] of [['margin', 0, 30], ['gap', 0, 20], ['scale', 50, 100]]) {
       if (!Number.isInteger(saved[key]) || saved[key] < min || saved[key] > max) return defaults;
     }
@@ -61,15 +63,6 @@ export function geometry(options) {
   return { width, height, widthMM, heightMM, columns, margin, gap, cellW, cellH, scale: options.scale / 100, cuts };
 }
 
-export function planSheets(files, perSheet) {
-  const slots = files.flatMap(doc => doc.pages.map((page, index) => ({
-    ...page, doc, index, turn: doc.turn || 0,
-  })));
-  const sheets = [];
-  for (let i = 0; i < slots.length; i += perSheet) sheets.push(slots.slice(i, i + perSheet));
-  return sheets;
-}
-
 export function position(slot, index, grid) {
   const sideways = slot.turn === 90 || slot.turn === 270;
   const w = sideways ? slot.height : slot.width, h = sideways ? slot.width : slot.height;
@@ -77,6 +70,13 @@ export function position(slot, index, grid) {
   const width = w * factor, height = h * factor;
   const x = grid.margin + (index % grid.columns) * (grid.cellW + grid.gap) + (grid.cellW - width) / 2;
   const top = grid.margin + Math.floor(index / grid.columns) * (grid.cellH + grid.gap) + (grid.cellH - height) / 2;
+  if (slot.placement) {
+    return {
+      x: grid.margin + slot.placement.x * Math.max(0, grid.width - 2 * grid.margin - width),
+      top: grid.margin + slot.placement.y * Math.max(0, grid.height - 2 * grid.margin - height),
+      width, height,
+    };
+  }
   return { x, top, width, height };
 }
 
