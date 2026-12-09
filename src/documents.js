@@ -1,10 +1,9 @@
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
+import { geometry, position } from './print-layout';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 GlobalWorkerOptions.workerSrc = workerURL;
 const resourceRoot = import.meta.env.DEV ? '/node_modules/pdfjs-dist/' : '/pdf-resources/';
-const mm = 72 / 25.4;
-export const defaults = { perSheet: 2, orientation: 'portrait', margin: 8, cut: true };
 export const fields = { number: '发票号码', date: '开票日期', amount: '价税合计', seller: '销售方' };
 
 function openPDF(bytes) {
@@ -77,100 +76,6 @@ export async function importDocument(file) {
   return result;
 }
 
-export function geometry(options) {
-  const landscape = options.orientation === 'landscape';
-  const width = (landscape ? 297 : 210) * mm, height = (landscape ? 210 : 297) * mm;
-  const columns = options.perSheet === 4 || (landscape && options.perSheet === 2) ? 2 : 1;
-  const rows = options.perSheet / columns;
-  const margin = options.margin * mm, gap = 4 * mm;
-  const cellW = (width - 2 * margin - (columns - 1) * gap) / columns;
-  const cellH = (height - 2 * margin - (rows - 1) * gap) / rows;
-  return { width, height, columns, rows, margin, gap, cellW, cellH };
-}
-
-export function pageSlots(docs) {
-  return docs.flatMap(doc => doc.pages.map((page, index) => ({ ...page, doc, index })));
-}
-
-export function position(slot, index, layout) {
-  const { columns, cellW, cellH, gap, margin } = layout;
-  const factor = Math.min(cellW / slot.width, cellH / slot.height);
-  const width = slot.width * factor, height = slot.height * factor;
-  const x = margin + (index % columns) * (cellW + gap) + (cellW - width) / 2;
-  const top = margin + Math.floor(index / columns) * (cellH + gap) + (cellH - height) / 2;
-  return { width, height, x, top };
-}
-
-export async function mergePDF(docs, options, progress) {
-  const { PDFDocument, rgb, degrees } = await import('pdf-lib');
-  const out = await PDFDocument.create();
-  out.setTitle('票序 · 发票合并打印');
-  out.setCreator('票序 Paperdesk');
-  const grid = geometry(options);
-  const total = docs.reduce((sum, doc) => sum + doc.pages.length, 0);
-  let count = 0, sheet;
-  for (const doc of docs) {
-    let source, renderer, bitmap;
-    const bytes = new Uint8Array(await doc.file.arrayBuffer());
-    try {
-      if (doc.format === 'PDF') {
-        try { source = await PDFDocument.load(bytes); } catch { /* PDF.js can render some PDFs that pdf-lib cannot embed. */ }
-        renderer = await openPDF(bytes.slice());
-      } else { bitmap = await createImageBitmap(doc.file); }
-      for (let index = 0; index < doc.pages.length; index++) {
-        const cell = count % options.perSheet;
-        if (!cell) {
-          sheet = out.addPage([grid.width, grid.height]);
-          if (options.cut) {
-            const base = { thickness: .45, color: rgb(.68,.68,.7), dashArray: [3,3] };
-            if (grid.rows === 2) sheet.drawLine({ ...base, start: { x: grid.margin, y: grid.height / 2 }, end: { x: grid.width-grid.margin, y: grid.height / 2 } });
-            if (grid.columns === 2) sheet.drawLine({ ...base, start: { x: grid.width / 2, y: grid.margin }, end: { x: grid.width / 2, y: grid.height-grid.margin } });
-          }
-        }
-        const pos = position(doc.pages[index], cell, grid);
-        const y = grid.height - pos.top - pos.height;
-        const native = source?.getPage(index);
-        const rendered = renderer ? await renderer.getPage(index + 1) : null;
-        const annotations = rendered ? await rendered.getAnnotations() : [];
-        let drawn = false;
-        if (native && annotations.length === 0 && native.node.Contents()) {
-          try {
-            const { x, y: cropY, width, height } = native.getCropBox();
-            const rotation = ((native.getRotation().angle % 360) + 360) % 360;
-            const swapped = rotation === 90 || rotation === 270;
-            const item = await out.embedPage(native, {left:x, bottom:cropY, right:x+width, top:cropY+height}, [1,0,0,1,-x,-cropY]);
-            await item.embed();
-            sheet.drawPage(item, {
-              x: pos.x + ([180,270].includes(rotation) ? pos.width : 0),
-              y: y + ([90,180].includes(rotation) ? pos.height : 0),
-              width: swapped ? pos.height : pos.width, height: swapped ? pos.width : pos.height, rotate: degrees(-rotation),
-            });
-            drawn = true;
-          } catch { /* Use the rendered page when a PDF feature cannot be embedded. */ }
-        }
-        if (!drawn) {
-          let canvas;
-          if (rendered) canvas = await paint(rendered, pos.width * 4, pos.height * 4);
-          else {
-            const ratio = Math.min(1, pos.width * 4 / bitmap.width, pos.height * 4 / bitmap.height);
-            canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(bitmap.width * ratio)); canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-            const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
-            ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-          }
-          const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-          canvas.width = 0;
-          const embedded = await out.embedPng(await blob.arrayBuffer());
-          sheet.drawImage(embedded, { x: pos.x, y, width: pos.width, height: pos.height });
-        }
-        rendered?.cleanup();
-        progress?.(++count, total);
-      }
-    } finally { bitmap?.close(); if (renderer) await renderer.destroy(); }
-  }
-  return new Blob([await out.save()], { type: 'application/pdf' });
-}
-
 export function download(blob, name) {
   const url = URL.createObjectURL(blob), link = document.createElement('a');
   link.href = url; link.download = name; link.click();
@@ -180,19 +85,129 @@ export function download(blob, name) {
 export async function preparePrint(blob, options) {
   const frame = document.createElement('iframe');
   frame.title = '发票打印稿'; frame.className = 'print-frame'; document.body.append(frame);
-  const pdf = await openPDF(new Uint8Array(await blob.arrayBuffer()));
+  let pdf;
   try {
+    pdf = await openPDF(new Uint8Array(await blob.arrayBuffer()));
     const doc = frame.contentDocument;
+    const { widthMM, heightMM } = geometry(options);
     const style = doc.createElement('style');
-    style.textContent = '@page{size:A4 ' + options.orientation + ';margin:0}*{margin:0;padding:0}img{display:block;width:100%;height:auto;break-after:page}img:last-child{break-after:auto}';
+    style.textContent = '@page{size:' + widthMM + 'mm ' + heightMM + 'mm;margin:0}*{margin:0;padding:0}section{width:100vw;height:100vh;overflow:hidden;break-after:page}section:last-child{break-after:auto}img{display:block;width:100%;height:100%}';
     doc.head.append(style); doc.title = '票序 · 发票合并打印';
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i), canvas = await paint(page, 3250, 3250);
-      const img = doc.createElement('img'); img.src = canvas.toDataURL('image/png'); doc.body.append(img);
+      const img = doc.createElement('img'); img.src = canvas.toDataURL('image/png'); const section = doc.createElement('section'); section.append(img); doc.body.append(section);
       await img.decode(); canvas.width = 0; page.cleanup();
     }
     frame.contentWindow.addEventListener('afterprint', () => setTimeout(() => frame.remove(), 1000), { once: true });
     frame.contentWindow.focus(); frame.contentWindow.print();
   } catch (err) { frame.remove(); throw err; }
-  finally { await pdf.destroy(); }
+  finally { await pdf?.destroy(); }
+}
+
+async function openPrintSource(doc, PDFDocument) {
+  if (doc.format !== 'PDF') {
+    const bitmap = await createImageBitmap(doc.file);
+    return { doc, bitmap, close: () => bitmap.close() };
+  }
+  const bytes = new Uint8Array(await doc.file.arrayBuffer());
+  let native;
+  try { native = await PDFDocument.load(bytes); } catch { /* PDF.js can render some PDFs that cannot be embedded. */ }
+  const renderer = await openPDF(bytes);
+  return { doc, native, renderer, close: () => renderer.destroy() };
+}
+
+function drawBox(pos, pageHeight, angle, degrees) {
+  const sideways = angle === 90 || angle === 270;
+  return {
+    x: pos.x + ([180, 270].includes(angle) ? pos.width : 0),
+    y: pageHeight - pos.top - pos.height + ([90, 180].includes(angle) ? pos.height : 0),
+    width: sideways ? pos.height : pos.width,
+    height: sideways ? pos.width : pos.height,
+    rotate: degrees(-angle),
+  };
+}
+
+async function drawSlot(out, sheet, source, slot, pos, degrees) {
+  const page = source.renderer && await source.renderer.getPage(slot.index + 1);
+  try {
+    const native = source.native?.getPage(slot.index);
+    if (native?.node.Contents() && !(await page.getAnnotations()).length) {
+      try {
+        // PDF.js exposes the visible intersection of CropBox and MediaBox.
+        const [left, bottom, right, top] = page.view;
+        const angle = (page.rotate + slot.turn + 360) % 360;
+        const part = await out.embedPage(native, { left, bottom, right, top }, [1, 0, 0, 1, -left, -bottom]);
+        await part.embed();
+        sheet.drawPage(part, drawBox(pos, sheet.getHeight(), angle, degrees));
+        return;
+      } catch { /* Use the rendered appearance for unsupported vector content. */ }
+    }
+    // PDF.js has already applied the source PDF rotation; only the user's turn remains.
+    const box = drawBox(pos, sheet.getHeight(), slot.turn, degrees);
+    let canvas;
+    if (page) canvas = await paint(page, box.width * 4, box.height * 4);
+    else {
+      const bitmap = source.bitmap;
+      const ratio = Math.min(1, box.width * 4 / bitmap.width, box.height * 4 / bitmap.height);
+      canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+      canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    }
+    try {
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      const image = await out.embedPng(await blob.arrayBuffer());
+      sheet.drawImage(image, box);
+    } finally { canvas.width = 0; }
+  } finally { page?.cleanup(); }
+}
+
+export async function mergePDF(sheets, options, { onProgress, signal } = {}) {
+  const { PDFDocument, rgb, degrees } = await import('pdf-lib');
+  const out = await PDFDocument.create();
+  out.setTitle('票序 · 发票合并打印');
+  out.setCreator('票序 Paperdesk');
+  const grid = geometry(options);
+  const total = sheets.reduce((sum, items) => sum + items.length, 0);
+  let count = 0, source;
+  try {
+    for (const items of sheets) {
+      signal?.throwIfAborted();
+      const sheet = out.addPage([grid.width, grid.height]);
+      for (const [x1, y1, x2, y2] of grid.cuts) {
+        sheet.drawLine({ start: { x: x1, y: grid.height - y1 }, end: { x: x2, y: grid.height - y2 },
+          thickness: .45, color: rgb(.68, .68, .7), dashArray: [3, 3] });
+      }
+      for (const [index, slot] of items.entries()) {
+        signal?.throwIfAborted();
+        if (source?.doc !== slot.doc) {
+          await source?.close();
+          source = null;
+          source = await openPrintSource(slot.doc, PDFDocument);
+        }
+        await drawSlot(out, sheet, source, slot, position(slot, index, grid), degrees);
+        onProgress?.(++count, total);
+      }
+    }
+    signal?.throwIfAborted();
+    return new Blob([await out.save()], { type: 'application/pdf' });
+  } finally { await source?.close(); }
+}
+
+export async function renderProof(sheet, options, signal) {
+  const blob = await mergePDF([sheet], options, { signal });
+  signal.throwIfAborted();
+  const doc = await openPDF(new Uint8Array(await blob.arrayBuffer()));
+  try {
+    signal.throwIfAborted();
+    const page = await doc.getPage(1);
+    const canvas = await paint(page, 2400);
+    try {
+      signal.throwIfAborted();
+      return await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    } finally { canvas.width = 0; }
+  } finally { await doc.destroy(); }
 }

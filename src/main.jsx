@@ -3,16 +3,18 @@ import { createRoot } from 'react-dom/client';
 import {
   Printer, CopyCheck, FilePenLine, Sheet, HelpCircle, ShieldCheck, ChevronRight,
   Upload, Files, Trash2, FileText, FolderOpen, GripVertical, ChevronUp,
-  ChevronDown, X, SlidersHorizontal, Scissors, Download, BookOpen, Sparkles, Check,
-  LoaderCircle, Plus, CircleCheck, LayoutGrid, Menu, FileImage, RotateCcw, ArrowDownWideNarrow,
+  ChevronDown, X, BookOpen, Sparkles,
+  LoaderCircle, Plus, CircleCheck, LayoutGrid, Menu, FileImage, RotateCw, ArrowDownWideNarrow,
 } from 'lucide-react';
-import { defaults, download, importDocument, mergePDF, pageSlots, preparePrint } from './documents';
-import { Preview } from './Preview';
+import { download, importDocument, mergePDF, preparePrint } from './documents';
+import { loadPreferences, outputPages, planSheets } from './print-layout';
+import { PrintSettings } from './PrintSettings';
+import { Preview, useSheetProof } from './Preview';
 import { Duplicates, Rename, Ledger, EditForm } from './Tools';
 import './style.css';
 
 const tools = {
-  print: { name:'合并打印', title:'发票合并打印', icon:Printer, en:'PRINT STUDIO', desc:'将多份发票排在同一张 A4 纸上，预览后即可打印或导出 PDF。' },
+  print: { name:'合并打印', title:'发票合并打印', icon:Printer, en:'PRINT STUDIO', desc:'按纸张大小合并多份发票，核对排版后打印或导出指定页。' },
   dedupe: { name:'发票查重', title:'发票查重', icon:CopyCheck, en:'DUPLICATE CHECK', desc:'对比队列中的文件内容与发票号码，找出重复导入的发票。' },
   rename: { name:'批量重命名', title:'批量重命名', icon:FilePenLine, en:'FILE ORGANIZER', desc:'按统一规则整理文件名，将原始发票打包下载。' },
   ledger: { name:'发票台账', title:'发票台账', icon:Sheet, en:'INVOICE REGISTER', desc:'核对并补录发票信息，一次导出为 Excel 台账。' },
@@ -36,10 +38,10 @@ function Modal({ title, close, children, wide=false }) {
   return <dialog ref={ref} className={wide?'wide':''} onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget)close();}} aria-label={title}><div className="modal-inner"><div className="modal-head"><h2>{title}</h2><button className="icon-btn" aria-label="关闭" onClick={close}><X size={19}/></button></div>{children}</div></dialog>;
 }
 
-function ImportBox({ choose, add, sample, busy }) {
+function ImportBox({ choose, add, sample, busy, compact }) {
   const [drag,setDrag]=useState(false);
   const depth=useRef(0);
-  return <section className="card import-card"><div className="card-head"><h2><FolderOpen/>导入发票</h2><button className="text-btn" disabled={busy} onClick={sample}><Sparkles size={15}/>试用示例</button></div>
+  return <section className={'card import-card'+(compact?' compact-import':'')}><div className="card-head"><h2><FolderOpen/>导入发票</h2><button className="text-btn" disabled={busy} onClick={sample}><Sparkles size={15}/>试用示例</button></div>
     <div className={'drop-area'+(drag?' drag-active':'')} onDragEnter={e=>{e.preventDefault();if(e.dataTransfer.types.includes('Files')){depth.current++;setDrag(true);}}} onDragLeave={()=>{if(--depth.current<=0){depth.current=0;setDrag(false);}}} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();depth.current=0;setDrag(false);if(!busy&&e.dataTransfer.files.length)add(e.dataTransfer.files);}}>
       <div className="upload-art" aria-hidden="true"><FileText size={39} strokeWidth={1.3}/><i><Plus size={10} strokeWidth={3}/></i></div>
       <h3>{drag?'松开即可导入':'拖拽发票文件到这里'}</h3><p>支持 PDF、JPG、PNG、WebP，可多选</p>
@@ -47,29 +49,25 @@ function ImportBox({ choose, add, sample, busy }) {
     </div></section>;
 }
 
-function Queue({ files, pages, move, remove, clear, sort, busy }) {
+function Queue({ files, pages, move, remove, clear, sort, busy, rotate }) {
   return <section className="card queue"><div className="card-head"><h2><Files/>文件队列<span className="count-chip">{files.length}</span></h2>{files.length>0 && <div className="head-tools"><button className="subtle" onClick={sort} disabled={busy} title="按文件名升序排列"><ArrowDownWideNarrow size={14}/>按名称</button><button className="subtle" disabled={busy} onClick={clear}><Trash2 size={14}/>清空</button></div>}</div>
-    {!files.length ? <div className="queue-empty"><Files size={23}/><div><b>队列还是空的</b><p>导入文件或载入示例，开始排版。</p></div></div> : <><ul>{files.map((f,i)=><li key={f.id} draggable={!busy} onDragStart={e=>e.dataTransfer.setData('text/piaoxu',f.id)} onDragOver={e=>e.preventDefault()} onDrop={e=>{const id=e.dataTransfer.getData('text/piaoxu');if(id&&!busy){e.preventDefault();move(id,i);}}}><GripVertical className="handle" size={15}/><span className={'file-symbol '+(f.format==='PDF'?'':'image')}>{f.format==='PDF'?<FileText size={20}/>:<FileImage size={20}/>}</span><div className="file-info"><strong title={f.name}>{f.name}</strong><small>{f.format} · {f.pages.length} 页 · {f.file.size>1048576?(f.file.size/1048576).toFixed(1)+' MB':Math.ceil(f.file.size/1024)+' KB'}</small></div>
-      <div className="row-tools"><button aria-label={'上移 '+f.name} disabled={busy||!i} onClick={()=>move(f.id,i-1)}><ChevronUp/></button><button aria-label={'下移 '+f.name} disabled={busy||i===files.length-1} onClick={()=>move(f.id,i+1)}><ChevronDown/></button><button aria-label={'移除 '+f.name} disabled={busy} onClick={()=>remove([f.id])}><X/></button></div></li>)}</ul><div className="queue-foot">共 {files.length} 个文件 · {pages} 页原稿<span>可拖动调整顺序</span></div></>}
-  </section>;
-}
-
-function Settings({ options, set, pages, action, busy }) {
-  return <section className="card settings"><div className="card-head"><h2><SlidersHorizontal/>排版设置</h2><button className="subtle reset" onClick={()=>set(defaults)} title="恢复默认排版设置" aria-label="恢复默认排版设置"><RotateCcw size={15}/></button></div>
-    <fieldset><legend>每页发票数</legend><div className="layouts">{[1,2,4].map(n=><button key={n} aria-pressed={options.perSheet===n} className={options.perSheet===n?'selected':''} onClick={()=>set({...options,perSheet:n})}><span className={'layout-icon n'+n+' '+options.orientation}>{Array.from({length:n},(_,i)=><i key={i}/>)}</span><span>{n} 张</span>{options.perSheet===n && <Check className="layout-check" size={12}/>}</button>)}</div></fieldset>
-    <div className="setting-selects"><label className="field">纸张方向<select value={options.orientation} onChange={e=>set({...options,orientation:e.target.value})}><option value="portrait">A4 纵向</option><option value="landscape">A4 横向</option></select></label>
-    <label className="field">页边距<select value={options.margin} onChange={e=>set({...options,margin:Number(e.target.value)})}>{[0,5,8,10,15,20].map(n=><option key={n} value={n}>{n} mm</option>)}</select></label></div>
-    <label className="toggle-row"><span><Scissors size={16}/>显示裁切线</span><input type="checkbox" checked={options.cut} onChange={e=>set({...options,cut:e.target.checked})}/><i/></label>
-    <div className="output"><div><span>预计用纸</span><b>{Math.ceil(pages/options.perSheet)} <small>张 A4</small></b></div><div className="output-buttons"><button className="primary" disabled={!pages||busy} onClick={()=>action('download')}><Download size={16}/>导出 PDF</button><button className="secondary" disabled={!pages||busy} onClick={()=>action('print')}><Printer size={16}/>打印</button></div></div>
+    {!files.length ? <div className="queue-empty"><Files size={23}/><div><b>队列还是空的</b><p>导入文件或载入示例，开始排版。</p></div></div> : <><ul>{files.map((f,i)=><li key={f.id} draggable={!busy} onDragStart={e=>e.dataTransfer.setData('text/piaoxu',f.id)} onDragOver={e=>e.preventDefault()} onDrop={e=>{const id=e.dataTransfer.getData('text/piaoxu');if(id&&!busy){e.preventDefault();move(id,i);}}}><GripVertical className="handle" size={15}/><span className={'file-symbol '+(f.format==='PDF'?'':'image')}>{f.format==='PDF'?<FileText size={20}/>:<FileImage size={20}/>}</span><div className="file-info"><strong title={f.name}>{f.name}</strong><small>{f.format} · {f.pages.length} 页{f.turn ? ' · 已旋转 '+f.turn+'°' : ''} · {f.file.size>1048576?(f.file.size/1048576).toFixed(1)+' MB':Math.ceil(f.file.size/1024)+' KB'}</small></div>
+      <div className="row-tools">{rotate && <button title={'顺时针旋转 90°（当前 '+(f.turn||0)+'°）'} aria-label={'旋转 '+f.name} disabled={busy} onClick={()=>rotate(f.id)}><RotateCw/></button>}<button aria-label={'上移 '+f.name} disabled={busy||!i} onClick={()=>move(f.id,i-1)}><ChevronUp/></button><button aria-label={'下移 '+f.name} disabled={busy||i===files.length-1} onClick={()=>move(f.id,i+1)}><ChevronDown/></button><button aria-label={'移除 '+f.name} disabled={busy} onClick={()=>remove([f.id])}><X/></button></div></li>)}</ul><div className="queue-foot">共 {files.length} 个文件 · {pages} 页原稿<span>可拖动调整顺序</span></div></>}
   </section>;
 }
 
 function App(){
-  const [tool,setTool]=useState(initialTool), [files,setFiles]=useState([]), [options,setOptions]=useState(defaults), [page,setPage]=useState(0);
+  const [tool,setTool]=useState(initialTool), [files,setFiles]=useState([]), [options,setOptions]=useState(loadPreferences), [page,setPage]=useState(0);
   const [modal,setModal]=useState(''),[editId,setEditId]=useState(null),[mobile,setMobile]=useState(false),[busy,setBusy]=useState(''),[toast,setToast]=useState(''),[errors,setErrors]=useState([]);
   const lock=useRef(false),timer=useRef(),input=useRef();
-  const current=tools[tool], slots=useMemo(()=>pageSlots(files),[files]), pageCount=Math.ceil(slots.length/options.perSheet);
-  const shownPage=Math.min(page,Math.max(0,pageCount-1));
+  const current = tools[tool];
+  const [range, setRange] = useState({ mode: 'all', text: '' });
+  const sheets = useMemo(() => planSheets(files, options.perSheet), [files, options.perSheet]);
+  const shownPage = Math.min(page, Math.max(0, sheets.length - 1));
+  const selected = useMemo(() => outputPages(range.mode, range.text, shownPage, sheets.length), [range, shownPage, sheets.length]);
+  const proof = useSheetProof(tool === 'print' ? sheets[shownPage] : null, options);
+  // Clamp the cursor permanently after removing pages, including when new files are added later.
+  useEffect(() => { if (page !== shownPage) setPage(shownPage); }, [page, shownPage]);
   function go(t){location.hash=t;setTool(t);setMobile(false);window.scrollTo({top:0});}
   useEffect(()=>{const handler=()=>{setTool(initialTool());setMobile(false);};window.addEventListener('hashchange',handler);return ()=>window.removeEventListener('hashchange',handler);},[]);
   function notify(msg){clearTimeout(timer.current);setToast(msg);timer.current=setTimeout(()=>setToast(''),4500);}
@@ -98,10 +96,31 @@ function App(){
   function remove(ids){setFiles(prev=>prev.filter(d=>!ids.includes(d.id)));}
   function edit(id){setEditId(id);setModal('edit');}
   const fileToEdit=files.find(d=>d.id===editId);
-  function output(kind){run(async()=>{const pdf=await mergePDF(files,options,(i,n)=>setBusy('正在合并 '+i+' / '+n+' 页'));if(kind==='print'){setBusy('正在准备打印稿…');await preparePrint(pdf,options);}else download(pdf,'票序-合并打印.pdf');},kind==='print'?'已打开打印对话框':'已生成合并 PDF');}
-  const importBox=<ImportBox busy={!!busy} choose={()=>input.current?.click()} sample={loadSample} add={list=>run(()=>importAll(list))}/>;
-  const queue=<Queue files={files} pages={slots.length} move={move} remove={remove} clear={()=>setModal('clear')} busy={!!busy} sort={()=>setFiles(prev=>[...prev].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})))}/>;
-  const previewProps={slots,options,page:shownPage,setPage,onExpand:()=>setModal('preview')};
+  function output(kind, indexes = selected.indexes) {
+    if (!indexes.length) return;
+    run(async () => {
+      const chosen = indexes.map(index => sheets[index]);
+      const pdf = await mergePDF(chosen, options, {
+        onProgress: (i, n) => setBusy('正在合并 ' + i + ' / ' + n + ' 页原稿'),
+      });
+      if (kind === 'print') {
+        setBusy('正在准备打印稿…');
+        await preparePrint(pdf, options);
+      } else {
+        const suffix = indexes.length === 1 ? '-第' + (indexes[0] + 1) + '页' : '';
+        download(pdf, '票序-合并打印' + suffix + '.pdf');
+      }
+    }, kind === 'print' ? '已打开打印对话框' : '已导出 ' + indexes.length + ' 页 PDF');
+  }
+  function rotate(id) {
+    setFiles(prev => prev.map(file => file.id === id ? { ...file, turn: ((file.turn || 0) + 90) % 360 } : file));
+    const first = sheets.findIndex(sheet => sheet.some(slot => slot.doc.id === id));
+    if (first >= 0 && !sheets[shownPage]?.some(slot => slot.doc.id === id)) setPage(first);
+  }
+  const importBox=<ImportBox compact={tool==='print' && files.length>0} busy={!!busy} choose={()=>input.current?.click()} sample={loadSample} add={list=>run(()=>importAll(list))}/>;
+  const originalPages = files.reduce((n, file) => n + file.pages.length, 0);
+  const queue=<Queue files={files} pages={originalPages} rotate={tool==='print' ? rotate : undefined} move={move} remove={remove} clear={()=>setModal('clear')} busy={!!busy} sort={()=>setFiles(prev=>[...prev].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})))}/>;
+  const previewProps = { sheets, options, proof, page: shownPage, setPage, onExpand: () => setModal('preview'), outputCurrent: kind => output(kind, [shownPage]), busy };
   return <div className="app-shell">
     {mobile && <button className="scrim" aria-label="关闭导航" onClick={()=>setMobile(false)}/>}
     <aside className={'sidebar'+(mobile?' open':'')}><div className="brand"><img src="/favicon.svg" alt=""/><div><strong>票序</strong><small>Paperdesk</small></div></div>
@@ -113,7 +132,10 @@ function App(){
     <input ref={input} className="hidden" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp" onChange={e=>{const list=Array.from(e.target.files);e.target.value='';if(list.length)run(()=>importAll(list));}}/>
     {busy && <div className="progress" role="status"><LoaderCircle className="spin" size={17}/>{busy}</div>}
     {!!errors.length && <div className="errors" role="alert"><div><b>部分操作未完成</b>{errors.map((m,i)=><p key={i}>{m}</p>)}</div><button className="icon-btn" onClick={()=>setErrors([])} aria-label="关闭提示"><X size={16}/></button></div>}
-    {tool==='print' ? <div className="workspace"><div className="left-stack">{importBox}{queue}</div><div className="right-stack"><Settings options={options} set={v=>{setOptions(v);setPage(0);}} pages={slots.length} action={output} busy={!!busy}/><Preview {...previewProps}/></div></div> :
+    {tool==='print' ? <div className="workspace print-workspace">
+      <div className="left-stack">{importBox}<Preview {...previewProps}/></div>
+      <div className="right-stack"><PrintSettings options={options} setOptions={setOptions} current={shownPage} total={sheets.length} range={range} setRange={setRange} selected={selected} busy={!!busy} output={output} notify={notify}/>{queue}</div>
+    </div> :
     <div className="aux-stack">{importBox}{tool==='dedupe'&&<Duplicates files={files} remove={remove} notify={notify}/>}
     {tool==='rename'&&<Rename files={files} busy={busy} run={run} onEdit={edit}/>}
     {tool==='ledger'&&<Ledger files={files} edit={edit} busy={busy} run={run}/>}
@@ -122,7 +144,7 @@ function App(){
     {modal==='preview'&&<Modal title="排版预览" close={()=>setModal('')} wide><Preview {...previewProps} large/></Modal>}
     {modal==='clear'&&<Modal title="清空文件队列？" close={()=>setModal('')}><p>将从本次工作区移除全部 {files.length} 个文件和补录的信息。</p><div className="modal-actions"><button className="secondary" onClick={()=>setModal('')}>取消</button><button className="primary" onClick={()=>{setFiles([]);setPage(0);setModal('');notify('队列已清空');}}>清空队列</button></div></Modal>}
     {modal==='edit'&&fileToEdit&&<Modal title="编辑发票信息" close={()=>setModal('')}><EditForm file={fileToEdit} save={meta=>{setFiles(prev=>prev.map(f=>f.id===editId?{...f,meta}:f));setModal('');notify('已更新发票信息');}}/></Modal>}
-    {modal==='help'&&<Modal title="使用指南" close={()=>setModal('')}><div className="help-content"><h3><Upload/>导入和排序</h3><p>选择或拖入 PDF、JPG、PNG、WebP 文件。多页 PDF 会逐页排版，文件可以拖动，也可用上下按钮排序。</p><h3><Printer/>合并打印</h3><p>选定每页张数、纸张方向和边距，核对预览后点击打印或导出 PDF。打印时选择 A4 纸和实际大小。</p><h3><ShieldCheck/>文件与台账</h3><p>四个工具共享本次导入的文件。文件和补录信息保留在当前标签页，刷新或关闭前请下载所需结果。</p></div></Modal>}
+    {modal==='help'&&<Modal title="使用指南" close={()=>setModal('')}><div className="help-content"><h3><Upload/>导入和排序</h3><p>选择或拖入 PDF、JPG、PNG、WebP 文件。多页 PDF 会逐页排版，文件可以拖动，也可用上下按钮排序。</p><h3><Printer/>合并打印</h3><p>选择纸型、方向、每页张数与边距，可在文件队列中旋转票面。放大预览可查看票号和金额。输出范围按排版后的页码计算，打印时请选择相同纸型和实际大小。</p><h3><ShieldCheck/>文件与台账</h3><p>四个工具共享本次导入的文件。文件和补录信息保留在当前标签页，刷新或关闭前请下载所需结果。</p></div></Modal>}
     {toast&&<div className="toast" role="status"><CircleCheck size={17}/>{toast}</div>}
   </div>;
 }
