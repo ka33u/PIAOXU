@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react';
 import { Grip, Move, Undo2 } from 'lucide-react';
 import { geometry, layouts, position } from './print-layout';
 import { Sheet } from './Preview';
+import { inspectSheet } from './layout-safety.js';
+import { LayoutWarnings } from './LayoutWarnings';
 
 const clamp = (n, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, n));
 const address = (id, index) => ({ id, index });
@@ -18,6 +20,7 @@ function cellBox(index, grid) {
 
 function Board({ sheet, sheets, otherId, choose, selected, target, start, activate, changeLayout }) {
   const { id, items, options } = sheet;
+  const issues = id === 'new' ? [] : inspectSheet(sheet, sheets.findIndex(s => s.id === id) + 1);
   const grid = geometry(options);
   return <section className="editor-board">
     <div className="board-heading">
@@ -47,6 +50,7 @@ function Board({ sheet, sheets, otherId, choose, selected, target, start, activa
           onPointerDown={e => start(e, here)} onClick={() => activate(here)}/>;
       })}
     </div></div>
+    <LayoutWarnings issues={issues} title="本页排版风险"/>
   </section>;
 }
 

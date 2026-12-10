@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Expand, Maximize2, Move, Minus, Plus, Printer, ScanLine } from 'lucide-react';
 import { geometry, position } from './print-layout';
+import { inspectSheet, CUT_STROKE_PT } from './layout-safety.js';
+import { LayoutWarnings } from './LayoutWarnings';
 import { renderProof } from './documents';
 
 export function useSheetProof(sheet) {
@@ -40,7 +42,7 @@ export function Sheet({ items, options, proof, width }) {
     {proof?.url ? <img className="print-proof" alt="实际 PDF 打印稿" src={proof.url}/> :
       <>
         <svg className="sheet-rules" viewBox={'0 0 ' + grid.width + ' ' + grid.height} aria-hidden="true">
-          {grid.cuts.map(([x1, y1, x2, y2], i) => <line key={i} {...{ x1, y1, x2, y2 }} stroke="#aaaab3" strokeWidth=".45" strokeDasharray="3 3"/>)}
+          {grid.cuts.map(([x1, y1, x2, y2], i) => <line key={i} {...{ x1, y1, x2, y2 }} stroke="#aaaab3" strokeWidth={CUT_STROKE_PT} strokeDasharray="3 3"/>)}
         </svg>
         {entries.map((item, i) => {
           if (!item) return null;
@@ -109,6 +111,7 @@ const zoomSteps = [0.75, 1, 1.25, 1.5, 2, 3];
 export function Preview({ sheets, options, proof, page, setPage, onExpand, onEdit, outputCurrent, busy, large = false }) {
   const [zoomIndex, setZoomIndex] = useState(1);
   const items = sheets[page]?.items, count = sheets.length;
+  const issues = items ? inspectSheet(sheets[page], page + 1) : [];
   const firstThumb = Math.max(0, Math.min(page - 2, count - 5));
   const thumbs = sheets.slice(firstThumb, firstThumb + 5);
   useEffect(() => {
@@ -133,6 +136,7 @@ export function Preview({ sheets, options, proof, page, setPage, onExpand, onEdi
       </div>
     </div>}
     <PaperStage {...{ items, options, proof, large, page }} zoom={large ? zoomSteps[zoomIndex] : 1}/>
+    <LayoutWarnings issues={issues} title="本页排版风险"/>
     {proof?.error && <p className="range-error" role="status">打印稿预览生成失败，当前显示文件缩略图。</p>}
     <div className="preview-foot"><span>{options.paper} · {options.orientation === 'portrait' ? '纵向' : '横向'} · 每页 {options.perSheet} 张</span><PageNumber {...{ page, count, setPage }}/></div>
     {count > 1 && <div className="sheet-strip" aria-label="排版页缩略图">
@@ -146,8 +150,8 @@ export function Preview({ sheets, options, proof, page, setPage, onExpand, onEdi
     </div>}
     {large && items && <footer className="proof-actions"><div className="proof-manifest">
       <b>本页原稿</b><ul>{items.filter(Boolean).map(slot => <li key={slot.doc.id + '-' + slot.index}>{slot.doc.name} · 第 {slot.index + 1} 页</li>)}</ul>
-    </div><div><button className="secondary" disabled={!!busy} onClick={() => outputCurrent('download')}><Download size={15}/>导出本页</button>
-      <button className="primary" disabled={!!busy} onClick={() => outputCurrent('print')}><Printer size={15}/>打印本页</button></div></footer>}
+    </div><div><button className="secondary" disabled={!!busy || !!issues.length} onClick={() => outputCurrent('download')}><Download size={15}/>导出本页</button>
+      <button className="primary" disabled={!!busy || !!issues.length} onClick={() => outputCurrent('print')}><Printer size={15}/>打印本页</button></div></footer>}
     {large && busy && <p className="proof-status" role="status">{busy}</p>}
   </section>;
 }

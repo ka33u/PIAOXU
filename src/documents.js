@@ -1,5 +1,6 @@
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import { geometry, position } from './print-layout';
+import { assertOutputSafe, CUT_STROKE_PT } from './layout-safety.js';
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 GlobalWorkerOptions.workerSrc = workerURL;
@@ -174,7 +175,14 @@ async function drawSlot(out, sheet, source, slot, pos, degrees) {
   } finally { page?.cleanup(); }
 }
 
-export async function mergePDF(sheets, { onProgress, signal } = {}) {
+// All public PDF export/print callers go through this guard before loading sources.
+export async function mergePDF(sheets, { pageNumbers, ...options } = {}) {
+  assertOutputSafe(sheets, pageNumbers);
+  return buildPDF(sheets, options);
+}
+
+// Diagnostic previews may deliberately show unsafe layouts, never download or print them.
+async function buildPDF(sheets, { onProgress, signal } = {}) {
   const { PDFDocument, rgb, degrees } = await import('pdf-lib');
   const out = await PDFDocument.create();
   out.setTitle('票序 · 发票合并打印');
@@ -188,7 +196,7 @@ export async function mergePDF(sheets, { onProgress, signal } = {}) {
       const sheet = out.addPage([grid.width, grid.height]);
       for (const [x1, y1, x2, y2] of grid.cuts) {
         sheet.drawLine({ start: { x: x1, y: grid.height - y1 }, end: { x: x2, y: grid.height - y2 },
-          thickness: .45, color: rgb(.68, .68, .7), dashArray: [3, 3] });
+          thickness: CUT_STROKE_PT, color: rgb(.68, .68, .7), dashArray: [3, 3] });
       }
       for (const [index, slot] of items.entries()) {
         if (!slot) continue;
@@ -208,7 +216,7 @@ export async function mergePDF(sheets, { onProgress, signal } = {}) {
 }
 
 export async function renderProof(sheet, signal) {
-  const blob = await mergePDF([sheet], { signal });
+  const blob = await buildPDF([sheet], { signal });
   signal.throwIfAborted();
   const doc = await openPDF(new Uint8Array(await blob.arrayBuffer()));
   try {

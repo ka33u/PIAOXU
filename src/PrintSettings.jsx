@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { Bookmark, Check, ChevronDown, Download, Printer, RotateCcw, Scissors, SlidersHorizontal } from 'lucide-react';
 import { defaults, geometry, layouts, papers, savePreferences } from './print-layout';
+import { LayoutWarnings } from './LayoutWarnings';
 
 function Millimetres({ label, value, max, change, disabled }) {
   const [draft, setDraft] = useState(String(value));
@@ -21,7 +22,7 @@ function Millimetres({ label, value, max, change, disabled }) {
   </label>;
 }
 
-export function PrintSettings({ options, apply, scope, setScope, mixedSize, outputOptions, total, current, range, setRange, selected, busy, output, notify }) {
+export function PrintSettings({ options, apply, scope, setScope, mixedSize, outputOptions, outputIssues = [], total, current, range, setRange, selected, busy, output, notify }) {
   const rangeHint = useId();
   const grid = geometry(outputOptions);
   function change(key, value) {
@@ -92,8 +93,9 @@ export function PrintSettings({ options, apply, scope, setScope, mixedSize, outp
         <p id={rangeHint} className={selected.error ? 'range-error' : ''}>{selected.error || '按排版页码选取，重复页只输出一次。'}</p>
       </div>}
       <div className="output-estimate"><span>输出 <b>{selected.indexes.length}</b> / {total} 页</span><span>{mixedSize ? '按各页纸张尺寸输出' : grid.widthMM + ' × ' + grid.heightMM + ' mm'}</span></div>
-      <div className="output-buttons"><button className="primary" disabled={!selected.indexes.length || busy} onClick={() => output('download')}><Download size={16}/>导出 PDF</button>
-        <button className="secondary" disabled={!selected.indexes.length || busy} onClick={() => output('print')}><Printer size={16}/>打印</button></div>
+      <LayoutWarnings issues={outputIssues} title="输出范围存在风险，已禁止输出"/>
+      <div className="output-buttons"><button className="primary" disabled={!selected.indexes.length || busy || !!outputIssues.length} onClick={() => output('download')}><Download size={16}/>导出 PDF</button>
+        <button className="secondary" disabled={!selected.indexes.length || busy || !!outputIssues.length} onClick={() => output('print')}><Printer size={16}/>打印</button></div>
     </div>
   </section>;
 }

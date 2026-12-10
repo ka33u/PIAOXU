@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { download, importDocument, mergePDF, preparePrint } from './documents';
 import { loadPreferences, outputPages } from './print-layout';
+import { inspectSheets } from './layout-safety.js';
 import { arrange, initialArrangement, materialize } from './arrangement';
 import { LayoutEditor } from './LayoutEditor';
 import { PrintSettings } from './PrintSettings';
@@ -71,6 +72,7 @@ function App(){
   const sheets = useMemo(() => materialize(plan, files), [plan, files]);
   const shownPage = Math.min(page, Math.max(0, sheets.length - 1));
   const selected = useMemo(() => outputPages(range.mode, range.text, shownPage, sheets.length), [range, shownPage, sheets.length]);
+  const outputIssues = useMemo(() => inspectSheets(selected.indexes.map(i => sheets[i]), selected.indexes.map(i => i + 1)), [sheets, selected]);
   const mixedSize = new Set(selected.indexes.map(i => sheets[i].options.paper + sheets[i].options.orientation)).size > 1;
   const outputOptions = selected.indexes.length ? sheets[selected.indexes[0]].options : options;
   const currentSheet = sheets[shownPage];
@@ -114,6 +116,7 @@ function App(){
     run(async () => {
       const chosen = indexes.map(index => sheets[index]);
       const pdf = await mergePDF(chosen, {
+        pageNumbers: indexes.map(index => index + 1),
         onProgress: (i, n) => setBusy('正在合并 ' + i + ' / ' + n + ' 页原稿'),
       });
       if (kind === 'print') {
@@ -147,7 +150,7 @@ function App(){
     {!!errors.length && <div className="errors" role="alert"><div><b>部分操作未完成</b>{errors.map((m,i)=><p key={i}>{m}</p>)}</div><button className="icon-btn" onClick={()=>setErrors([])} aria-label="关闭提示"><X size={16}/></button></div>}
     {tool==='print' ? <div className="workspace print-workspace">
       <div className="left-stack">{importBox}<Preview {...previewProps}/></div>
-      <div className="right-stack"><PrintSettings options={editingPage ? currentSheet.options : options} {...{apply, scope, setScope, mixedSize, outputOptions}} current={shownPage} total={sheets.length} range={range} setRange={setRange} selected={selected} busy={!!busy} output={output} notify={notify}/>{queue}</div>
+      <div className="right-stack"><PrintSettings options={editingPage ? currentSheet.options : options} {...{apply, scope, setScope, mixedSize, outputOptions, outputIssues}} current={shownPage} total={sheets.length} range={range} setRange={setRange} selected={selected} busy={!!busy} output={output} notify={notify}/>{queue}</div>
     </div> :
     <div className="aux-stack">{importBox}{tool==='dedupe'&&<Duplicates files={files} remove={remove} notify={notify}/>}
     {tool==='rename'&&<Rename files={files} busy={busy} run={run} onEdit={edit}/>}
